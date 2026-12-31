@@ -9,9 +9,9 @@ local response, calls = fixture, 0
 package.preload.http=function() return { get=function(request)
     assert(request.url=="https://api.github.com/repos/ninja-build/ninja/releases")
     calls=calls+1
-    return {status_code=200,body="synthetic"},nil
+    return {status_code=200,body="[]"},nil
 end } end
-package.preload.json=function() return { decode=function(value) assert(value=="synthetic"); return response end } end
+package.preload.json=function() return { decode=function(value) assert(value=="[]"); return response end } end
 local util=dofile("lib/util.lua")
 local cases={
     {"linux","amd64","ninja-linux.zip"},{"linux","arm64","ninja-linux-aarch64.zip",string.rep("a",64)},

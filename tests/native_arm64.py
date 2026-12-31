@@ -37,6 +37,7 @@ ASSETS = {
 SOURCE = Path(__file__).resolve().parent.parent
 MAX_DOWNLOAD = 128 * 1024 * 1024
 MAX_BINARY = 96 * 1024 * 1024
+PLUGIN_REPOSITORY = "thsekopo-commits/vfox-ninja"
 
 
 def require(condition, message):
@@ -167,32 +168,48 @@ def package_plugin(destination):
     return digest
 
 
-def checked_release_package(directory, expected):
+def plugin_version(source=SOURCE):
+    # Parse the maintained literal assignment without executing Lua from a PR.
+    metadata = (source / "metadata.lua").read_text(encoding="utf-8")
+    assignments = re.findall(r"^\s*PLUGIN\.version\s*=\s*(.*?)\s*$", metadata, re.MULTILINE)
+    require(len(assignments) == 1, "Expected one PLUGIN.version assignment")
+    version = re.fullmatch(r'["\']([0-9]+\.[0-9]+\.[0-9]+)["\']', assignments[0])
+    require(version and assignments[0][0] == assignments[0][-1],
+            "PLUGIN.version must be a literal MAJOR.MINOR.PATCH")
+    return version.group(1)
+
+
+def archive_name(source=SOURCE):
+    return f"vfox-ninja-{plugin_version(source)}.zip"
+
+
+def checked_release_package(directory, expected, source=SOURCE):
     """Validate the official tool's exact artifact and every runtime source byte."""
     directory = Path(directory).resolve(strict=True)
-    archive = directory / "vfox-ninja-0.1.1.zip"
+    version = plugin_version(source)
+    archive = directory / archive_name(source)
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
     require(re.fullmatch(r"[0-9a-f]{64}", expected), "Invalid packaging job digest")
     require(sha(archive.read_bytes()) == expected == manifest["sha256"], "Package digest mismatch")
     expected_manifest = {
-        "name": "ninja", "version": "0.1.1",
-        "homepage": "https://github.com/thsekopo-commits/vfox-ninja",
+        "name": "ninja", "version": version,
+        "homepage": BASE + PLUGIN_REPOSITORY,
         "license": "Apache 2.0", "description": "Ninja plugin for the vfox version manager",
         "minRuntimeVersion": "0.3.0", "notes": [], "legacyFilenames": [],
-        "manifestUrl": "https://github.com/thsekopo-commits/vfox-ninja/releases/download/manifest/manifest.json",
-        "downloadUrl": "https://github.com/thsekopo-commits/vfox-ninja/releases/download/v0.1.1/vfox-ninja-0.1.1.zip",
+        "manifestUrl": f"{BASE}{PLUGIN_REPOSITORY}/releases/download/manifest/manifest.json",
+        "downloadUrl": f"{BASE}{PLUGIN_REPOSITORY}/releases/download/v{version}/{archive.name}",
         "sha256": expected,
     }
     require(manifest == expected_manifest, "Unexpected release manifest metadata")
-    files = [SOURCE / name for name in ("metadata.lua", "LICENSE")]
+    files = [source / name for name in ("metadata.lua", "LICENSE")]
     for folder in ("hooks", "lib", "bin"):
-        files.extend(sorted(p for p in (SOURCE / folder).rglob("*") if p.is_file()))
-    paths = {p.relative_to(SOURCE).as_posix(): p for p in files}
+        files.extend(sorted(p for p in (source / folder).rglob("*") if p.is_file()))
+    paths = {p.relative_to(source).as_posix(): p for p in files}
     with zipfile.ZipFile(archive) as z:
         require(len(z.namelist()) == len(paths) and set(z.namelist()) == set(paths),
                 "Official package contains unexpected or duplicate members")
         for name, path in paths.items():
-            require(not path.is_symlink() and path.resolve().is_relative_to(SOURCE),
+            require(not path.is_symlink() and path.resolve().is_relative_to(source),
                     "Unexpected runtime source path")
             require(z.read(name) == path.read_bytes(), f"Package source mismatch: {name}")
     print(f"Verified exact official release candidate: {expected}", flush=True)
@@ -266,10 +283,14 @@ def main(release_directory=None, release_digest=None):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "--verify":
+    if len(sys.argv) == 2 and sys.argv[1] == "--archive-name":
+        print(archive_name())
+    elif len(sys.argv) == 4 and sys.argv[1] == "--check-release-package":
+        checked_release_package(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) == 4 and sys.argv[1] == "--verify":
         verify_managed(sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 4 and sys.argv[1] == "--release-package":
         main(sys.argv[2], sys.argv[3])
     else:
-        require(len(sys.argv) == 1, "Usage: native_arm64.py [--release-package DIRECTORY SHA256]")
+        require(len(sys.argv) == 1, "Usage: native_arm64.py [--archive-name | --check-release-package DIRECTORY SHA256 | --release-package DIRECTORY SHA256]")
         main()
