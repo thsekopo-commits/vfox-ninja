@@ -167,6 +167,38 @@ def package_plugin(destination):
     return digest
 
 
+def checked_release_package(directory, expected):
+    """Validate the official tool's exact artifact and every runtime source byte."""
+    directory = Path(directory).resolve(strict=True)
+    archive = directory / "vfox-ninja-0.1.1.zip"
+    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    require(re.fullmatch(r"[0-9a-f]{64}", expected), "Invalid packaging job digest")
+    require(sha(archive.read_bytes()) == expected == manifest["sha256"], "Package digest mismatch")
+    expected_manifest = {
+        "name": "ninja", "version": "0.1.1",
+        "homepage": "https://github.com/thsekopo-commits/vfox-ninja",
+        "license": "Apache 2.0", "description": "Ninja plugin for the vfox version manager",
+        "minRuntimeVersion": "0.3.0", "notes": [], "legacyFilenames": [],
+        "manifestUrl": "https://github.com/thsekopo-commits/vfox-ninja/releases/download/manifest/manifest.json",
+        "downloadUrl": "https://github.com/thsekopo-commits/vfox-ninja/releases/download/v0.1.1/vfox-ninja-0.1.1.zip",
+        "sha256": expected,
+    }
+    require(manifest == expected_manifest, "Unexpected release manifest metadata")
+    files = [SOURCE / name for name in ("metadata.lua", "LICENSE")]
+    for folder in ("hooks", "lib", "bin"):
+        files.extend(sorted(p for p in (SOURCE / folder).rglob("*") if p.is_file()))
+    paths = {p.relative_to(SOURCE).as_posix(): p for p in files}
+    with zipfile.ZipFile(archive) as z:
+        require(len(z.namelist()) == len(paths) and set(z.namelist()) == set(paths),
+                "Official package contains unexpected or duplicate members")
+        for name, path in paths.items():
+            require(not path.is_symlink() and path.resolve().is_relative_to(SOURCE),
+                    "Unexpected runtime source path")
+            require(z.read(name) == path.read_bytes(), f"Package source mismatch: {name}")
+    print(f"Verified exact official release candidate: {expected}", flush=True)
+    return archive
+
+
 def verify_managed(state, expected):
     system = platform.system()
     name = "ninja.exe" if system == "Windows" else "ninja"
@@ -183,7 +215,7 @@ def verify_managed(state, expected):
     run([path, "-f", "build.ninja", "all"])
 
 
-def main():
+def main(release_directory=None, release_digest=None):
     system = platform.system()
     require(system in ASSETS, f"Unsupported native test platform: {system}")
     check_runner(system)
@@ -208,7 +240,12 @@ def main():
         exe.write_bytes(vfox_data)
         exe.chmod(0o755)
         archive = root / "plugin.zip"
-        plugin_hash = package_plugin(archive)
+        if release_directory is None:
+            plugin_hash = package_plugin(archive)
+        else:
+            official = checked_release_package(release_directory, release_digest)
+            shutil.copyfile(official, archive)
+            plugin_hash = release_digest
         def vfox(*args):
             return run([exe, *args], cwd=work, env=env)
         require(re.search(r"(?<![\d.])1\.1\.1(?![\d.])", vfox("--version")), "Wrong vfox version")
@@ -231,6 +268,8 @@ def main():
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "--verify":
         verify_managed(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) == 4 and sys.argv[1] == "--release-package":
+        main(sys.argv[2], sys.argv[3])
     else:
-        require(len(sys.argv) == 1, "Usage: native_arm64.py")
+        require(len(sys.argv) == 1, "Usage: native_arm64.py [--release-package DIRECTORY SHA256]")
         main()

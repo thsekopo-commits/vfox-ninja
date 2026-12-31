@@ -3,7 +3,42 @@ on: workflow_dispatch
 permissions:
   contents: read
 jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      archive_sha: ${{ steps.package.outputs.archive_sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: plugin
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: version-fox/plugin-manifest-action
+          ref: 2500d6ff4696c30a2ae652bdcbecc96b238a5b42
+          path: release-tool
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: release-tool/go.mod
+          cache-dependency-path: release-tool/go.sum
+      - name: Build official release candidate (read-only)
+        id: package
+        working-directory: release-tool
+        run: |
+          test "$(git rev-parse HEAD)" = "2500d6ff4696c30a2ae652bdcbecc96b238a5b42"
+          go run ./cmd/plugin-release check --source ../plugin --repository thsekopo-commits/vfox-ninja --out "$RUNNER_TEMP/plugin-check"
+          archive_sha="$(sha256sum "$RUNNER_TEMP/plugin-check/vfox-ninja-0.1.1.zip" | cut -d' ' -f1)"
+          echo "archive_sha=$archive_sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: official-release-candidate
+          path: ${{ runner.temp }}/plugin-check
+          if-no-files-found: error
+          retention-days: 7
   native-arm64:
+    needs: package
     strategy:
       fail-fast: false
       matrix:
@@ -11,8 +46,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
+      - name: Preserve canonical source line endings
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Install and verify native Ninja
-        run: python tests/native_arm64.py
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: official-release-candidate
+          path: release-candidate
+      - name: Install and verify native Ninja from exact official artifact
+        run: python tests/native_arm64.py --release-package release-candidate ${{ needs.package.outputs.archive_sha }}
